@@ -1,0 +1,62 @@
+# Builds the installers when a tag such as v1.2.3 is pushed, and attaches them to a draft release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag must match the app version
+        run: |
+          pkg=$(jq -r .version package.json)
+          app=$(jq -r .version src-tauri/tauri.conf.json)
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+          echo "tag=$GITHUB_REF_NAME package.json=$pkg tauri.conf.json=$app Cargo.toml=$cargo"
+          if [ "$GITHUB_REF_NAME" != "v$app" ] || [ "$app" != "$pkg" ] || [ "$app" != "$cargo" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the version in package.json, tauri.conf.json and Cargo.toml."
+            exit 1
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    needs: check-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, platform: macos-latest, args: --target universal-apple-darwin, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { name: Windows, platform: windows-latest, args: "", targets: "" }
+          - { name: Linux, platform: ubuntu-22.04, args: "", targets: "" }
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tauriScript: bun run tauri
+          args: ${{ matrix.args }}
+          tagName: ${{ github.ref_name }}
+          releaseName: "__APP__ ${{ github.ref_name }}"
+          releaseBody: "The installers are not code-signed. How to open the app the first time: ${{ github.server_url }}/${{ github.repository }}/wiki"
+          releaseDraft: true
